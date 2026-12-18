@@ -727,6 +727,12 @@
 
         try {
           const det = await fetchJSON(`${CONFIG.playerApiBase}/${player.id}`);
+    		  const planets = Array.isArray(det.planets) ? det.planets : [];
+    		  
+    		  if (planets.length === 0) {
+    		    log(`[${i + 1}/${allPlayers.length}] ${escapeHTML(player.name)} &rarr; skipped (no planets)`);
+    		    continue;
+    		  }		  
           const sci = typeof det.scienceLevel === 'number' ? det.scienceLevel : 0;
           const ally = det.allianceTag || player.alliance || '';
           const name = det.name || player.name;
