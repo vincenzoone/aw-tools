@@ -18,7 +18,9 @@
   let latestResults = [];
   let solarSystemsList = [];
   let solarSystemsByName = new Map();
+  let solarSystemsByFullName = new Map();
   let solarSystemsById = new Map();
+  let solarSystemsByCoord = new Map();
 
   // --- UTILITIES ---
   function sleep(ms) {
@@ -33,6 +35,13 @@
       '"': '&quot;',
       "'": '&#39;',
     })[c]);
+  }
+
+  function coordKey(x, y) {
+    if (typeof x !== 'number' || typeof y !== 'number' || Number.isNaN(x) || Number.isNaN(y)) {
+      return null;
+    }
+    return `${x},${y}`;
   }
 
   function formatValue(value) {
@@ -83,13 +92,72 @@
     return await response.json();
   }
 
-  function resolveSolarSystem(originName, originId) {
-    if (originId != null && solarSystemsById.has(Number(originId))) {
-      return solarSystemsById.get(Number(originId));
+  function resolveSolarSystem(originName, origin, originId, planets) {
+    if (origin && typeof origin === 'object') {
+      const key = coordKey(Number(origin.x), Number(origin.y));
+      if (key && solarSystemsByCoord.has(key)) {
+        return solarSystemsByCoord.get(key);
+      }
     }
+
     if (originName) {
-      const key = String(originName).trim().toLowerCase();
-      if (solarSystemsByName.has(key)) return solarSystemsByName.get(key);
+      const raw = String(originName).trim().toLowerCase();
+
+      const idMatch = raw.match(/\[(\d+)\]/);
+      if (idMatch && solarSystemsById.has(Number(idMatch[1]))) {
+        return solarSystemsById.get(Number(idMatch[1]));
+      }
+
+      if (solarSystemsByFullName.has(raw)) return solarSystemsByFullName.get(raw);
+      if (solarSystemsByName.has(raw)) return solarSystemsByName.get(raw);
+
+      const coordMatch = raw.match(/\((-?\d+)\s*\/\s*(-?\d+)\)/);
+      if (coordMatch) {
+        const key = coordKey(Number(coordMatch[1]), Number(coordMatch[2]));
+        if (key && solarSystemsByCoord.has(key)) {
+          return solarSystemsByCoord.get(key);
+        }
+      }
+
+      const nameOnly = raw.replace(/\s*\[[^\]]*\]/g, '').replace(/\s*\([^)]*\)/g, '').trim();
+      if (nameOnly && solarSystemsByName.has(nameOnly)) {
+        return solarSystemsByName.get(nameOnly);
+      }
+    }
+
+    const candidates = [originId];
+    if (Array.isArray(planets)) {
+      for (const pl of planets) {
+        if (!pl) continue;
+        if (pl.solarSystemId != null) candidates.push(pl.solarSystemId);
+        if (pl.systemId != null) candidates.push(pl.systemId);
+        if (pl.solarSystem?.id != null) candidates.push(pl.solarSystem.id);
+      }
+    }
+
+    for (const cand of candidates) {
+      if (cand != null && solarSystemsById.has(Number(cand))) {
+        return solarSystemsById.get(Number(cand));
+      }
+    }
+
+    return null;
+  }
+
+  function getOriginCoords(item) {
+    if (
+      item.originSystem &&
+      typeof item.originSystem.x === 'number' &&
+      typeof item.originSystem.y === 'number'
+    ) {
+      return { x: item.originSystem.x, y: item.originSystem.y };
+    }
+    if (
+      item.originCoords &&
+      typeof item.originCoords.x === 'number' &&
+      typeof item.originCoords.y === 'number'
+    ) {
+      return item.originCoords;
     }
     return null;
   }
@@ -104,25 +172,24 @@
       : 0;
   }
 
-  function getSystemDistance(originSys, targetSys) {
+  function getSystemDistance(item, targetSys) {
+    const originCoords = getOriginCoords(item);
     if (
-      !originSys ||
+      !originCoords ||
       !targetSys ||
-      typeof originSys.x !== 'number' ||
-      typeof originSys.y !== 'number' ||
       typeof targetSys.x !== 'number' ||
       typeof targetSys.y !== 'number'
     ) {
       return null;
     }
-    return Math.hypot(originSys.x - targetSys.x, originSys.y - targetSys.y);
+    return Math.hypot(originCoords.x - targetSys.x, originCoords.y - targetSys.y);
   }
 
   function canPlayerSeeSystem(item, targetSys) {
     if (!targetSys) return true;
     const bio = getEffectiveBio(item);
     if (bio >= 25) return true;
-    const dist = getSystemDistance(item.originSystem, targetSys);
+    const dist = getSystemDistance(item, targetSys);
     if (dist === null) return false;
     return dist <= bio;
   }
@@ -307,9 +374,10 @@
       .join('');
 
     const sys = item.originSystem;
+    const coords = getOriginCoords(item);
     const originText = sys
       ? `${sys.fullName || sys.name} (pop ${sys.populationLevel ?? '-'})`
-      : item.originName || '-';
+      : item.originName || (coords ? `(${coords.x}/${coords.y})` : '-');
 
     document.getElementById('aw-intel-title').textContent =
       item.name + (item.alliance ? ' [' + item.alliance + ']' : '') + ' — Intel';
@@ -480,9 +548,15 @@
           ? item.playerLevel ?? '-'
           : item.scienceLevel;
 
-      const dist = targetSys ? getSystemDistance(item.originSystem, targetSys) : null;
-      const distHint =
-        targetSys && dist !== null ? ` <span style="color:#8b949e; font-size:0.75rem;">(${dist.toFixed(1)})</span>` : '';
+      const dist = targetSys ? getSystemDistance(item, targetSys) : null;
+      const bio = getEffectiveBio(item);
+      const distHint = targetSys
+        ? bio >= 25
+          ? ` <span style="color:#8b949e; font-size:0.75rem;">(bio≥25)</span>`
+          : dist !== null
+          ? ` <span style="color:#8b949e; font-size:0.75rem;">(${dist.toFixed(1)}/${bio})</span>`
+          : ` <span style="color:#8b949e; font-size:0.75rem;">(no-orig)</span>`
+        : '';
 
       tr.innerHTML = `
         <td style="padding:6px; font-weight:bold; color:#ffcc00;">#${index + 1}</td>
@@ -532,6 +606,8 @@
 
       solarSystemsById = new Map();
       solarSystemsByName = new Map();
+      solarSystemsByFullName = new Map();
+      solarSystemsByCoord = new Map();
       solarSystemsList = [];
 
       if (Array.isArray(systemsRaw)) {
@@ -540,6 +616,9 @@
           solarSystemsList.push(sys);
           if (sys.id != null) solarSystemsById.set(Number(sys.id), sys);
           if (sys.name) solarSystemsByName.set(String(sys.name).trim().toLowerCase(), sys);
+          if (sys.fullName) solarSystemsByFullName.set(String(sys.fullName).trim().toLowerCase(), sys);
+          const key = coordKey(Number(sys.x), Number(sys.y));
+          if (key) solarSystemsByCoord.set(key, sys);
         });
         solarSystemsList.sort((a, b) => (a.id ?? 0) - (b.id ?? 0));
         log('Indexed <strong>' + solarSystemsById.size + '</strong> solar systems.');
@@ -562,6 +641,8 @@
       log('Found <strong>' + allPlayers.length + '</strong> players. Reading API details...');
 
       const results = [];
+      let unresolvedOrigins = 0;
+
       for (let i = 0; i < allPlayers.length; i++) {
         const player = allPlayers[i];
         await sleep(CONFIG.delayMs);
@@ -577,7 +658,14 @@
           const name = det.name || player.name;
           const intel = hasUsableIntel(det.intelligenceReport) ? det.intelligenceReport : null;
           const originName = det.originName || '';
-          const originSystem = resolveSolarSystem(originName, det.originSolarSystemId);
+          const origin = det.origin && typeof det.origin === 'object' ? det.origin : null;
+          const originCoords =
+            origin && typeof origin.x === 'number' && typeof origin.y === 'number'
+              ? { x: origin.x, y: origin.y }
+              : null;
+          const originId = det.originSolarSystemId ?? det.originSystemId ?? null;
+          const originSystem = resolveSolarSystem(originName, origin, originId, det.planets);
+          if (!originSystem && !originCoords) unresolvedOrigins++;
 
           results.push({
             id: player.id,
@@ -590,6 +678,7 @@
             pointsScored: det.pointsScored ?? player.pointsScored,
             cultureLevel: det.cultureLevel ?? null,
             originName,
+            originCoords,
             originSystem,
             planetsCount: Array.isArray(det.planets) ? det.planets.length : 0,
             intel,
@@ -600,6 +689,10 @@
         } catch (e) {
           log(`<span style="color:red">Error ${escapeHTML(player.name)}</span>`);
         }
+      }
+
+      if (unresolvedOrigins > 0) {
+        log(`<span style="color:#ffaa00">Warning: ${unresolvedOrigins} players with unresolved origin system.</span>`);
       }
 
       results.sort((a, b) => b.scienceLevel - a.scienceLevel);
