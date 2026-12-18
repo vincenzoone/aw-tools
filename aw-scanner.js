@@ -16,6 +16,7 @@
 
   // Local state
   let latestResults = [];
+  let unresolvedDebugList = [];
   let solarSystemsList = [];
   let solarSystemsByName = new Map();
   let solarSystemsByFullName = new Map();
@@ -201,6 +202,23 @@
     logBox.scrollTop = logBox.scrollHeight;
   }
 
+  async function copyText(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch (_) {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return ok;
+    }
+  }
+
   // --- UI ---
   function createPanel() {
     const panel = document.createElement('div');
@@ -238,8 +256,13 @@
         <progress id="aw-progress-bar" value="0" max="100" style="width:100%; height:18px;"></progress>
       </div>
 
-      <div id="aw-log-box" style="background:#0a0a0a; border:1px solid #222; border-radius:4px; padding:8px; height:90px; overflow-y:auto; font-family:monospace; font-size:0.8rem; color:#00ff66; margin-bottom:12px;">
+      <div id="aw-log-box" style="background:#0a0a0a; border:1px solid #222; border-radius:4px; padding:8px; height:90px; overflow-y:auto; font-family:monospace; font-size:0.8rem; color:#00ff66; margin-bottom:8px;">
         Waiting...<br>
+      </div>
+
+      <div id="aw-debug-bar" style="display:none; justify-content:space-between; align-items:center; gap:8px; margin-bottom:12px; font-size:0.78rem; color:#ffaa00;">
+        <span id="aw-debug-summary"></span>
+        <button id="aw-copy-unresolved-btn" type="button" style="background:#332900; color:#ffcc00; border:1px solid #665200; border-radius:4px; padding:3px 8px; cursor:pointer; font-weight:bold; white-space:nowrap;">Copy unresolved JSON</button>
       </div>
 
       <div id="aw-table-container" style="display:none;">
@@ -336,6 +359,15 @@
   document.getElementById('aw-close-btn').onclick = () => {
     closeModal();
     panel.remove();
+  };
+
+  document.getElementById('aw-copy-unresolved-btn').onclick = async function () {
+    const ok = await copyText(JSON.stringify(unresolvedDebugList, null, 2));
+    const prev = this.textContent;
+    this.textContent = ok ? 'Copied!' : 'Copy failed';
+    setTimeout(() => {
+      this.textContent = prev;
+    }, 1500);
   };
 
   // --- INTEL MODAL ---
@@ -591,9 +623,12 @@
     const pb = document.getElementById('aw-progress-bar');
     const st = document.getElementById('aw-status-text');
     const tc = document.getElementById('aw-table-container');
+    const debugBar = document.getElementById('aw-debug-bar');
 
     pb.value = 0;
     document.getElementById('aw-log-box').innerHTML = '';
+    debugBar.style.display = 'none';
+    unresolvedDebugList = [];
     tc.style.display = 'none';
 
     try {
@@ -642,7 +677,6 @@
       log('Found <strong>' + allPlayers.length + '</strong> players. Reading API details...');
 
       const results = [];
-      let unresolvedOrigins = 0;
 
       for (let i = 0; i < allPlayers.length; i++) {
         const player = allPlayers[i];
@@ -666,7 +700,20 @@
               : null;
           const originId = det.originSolarSystemId ?? det.originSystemId ?? null;
           const originSystem = resolveSolarSystem(originName, origin, originId, det.planets);
-          if (!originSystem && !originCoords) unresolvedOrigins++;
+
+          if (!originSystem && !originCoords) {
+            unresolvedDebugList.push({
+              id: det.id ?? player.id,
+              name,
+              origin: det.origin ?? null,
+              originName: det.originName ?? null,
+              planetsCount: Array.isArray(det.planets) ? det.planets.length : 0,
+              samplePlanetNames: Array.isArray(det.planets)
+                ? det.planets.slice(0, 3).map((p) => p?.name)
+                : [],
+              resignedAt: det.resignedAt ?? null,
+            });
+          }
 
           const resolvedLevel = det.playerLevelDetails?.level ?? det.playerLevel ?? player.playerLevel;
 
@@ -694,8 +741,16 @@
         }
       }
 
-      if (unresolvedOrigins > 0) {
-        log(`<span style="color:#ffaa00">Warning: ${unresolvedOrigins} players with unresolved origin system.</span>`);
+      if (unresolvedDebugList.length > 0) {
+        const preview = unresolvedDebugList
+          .slice(0, 5)
+          .map((u) => `#${u.id} ${u.name} (${u.originName || 'no originName'})`)
+          .join(', ');
+        log(`<span style="color:#ffaa00">Warning: ${unresolvedDebugList.length} players with unresolved origin system. Sample: ${escapeHTML(preview)}</span>`);
+        console.warn('[AW Scanner] Unresolved origins:', unresolvedDebugList);
+        document.getElementById('aw-debug-summary').textContent =
+          `${unresolvedDebugList.length} unresolved origins (also in console)`;
+        debugBar.style.display = 'flex';
       }
 
       results.sort((a, b) => b.scienceLevel - a.scienceLevel);
