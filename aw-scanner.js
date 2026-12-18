@@ -550,11 +550,12 @@
 
       const dist = targetSys ? getSystemDistance(item, targetSys) : null;
       const bio = getEffectiveBio(item);
+      const bioTag = item.intel ? `bio:${bio}` : `sci:${bio}`;
       const distHint = targetSys
         ? bio >= 25
-          ? ` <span style="color:#8b949e; font-size:0.75rem;">(bio≥25)</span>`
+          ? ` <span style="color:#8b949e; font-size:0.75rem;">(${bioTag}≥25)</span>`
           : dist !== null
-          ? ` <span style="color:#8b949e; font-size:0.75rem;">(${dist.toFixed(1)}/${bio})</span>`
+          ? ` <span style="color:#8b949e; font-size:0.75rem;">(d:${dist.toFixed(1)}/${bioTag})</span>`
           : ` <span style="color:#8b949e; font-size:0.75rem;">(no-orig)</span>`
         : '';
 
@@ -667,6 +668,8 @@
           const originSystem = resolveSolarSystem(originName, origin, originId, det.planets);
           if (!originSystem && !originCoords) unresolvedOrigins++;
 
+          const resolvedLevel = det.playerLevelDetails?.level ?? det.playerLevel ?? player.playerLevel;
+
           results.push({
             id: player.id,
             name,
@@ -674,7 +677,7 @@
             scienceLevel: sci,
             alliance: ally,
             rank: det.rank ?? player.rank,
-            playerLevel: det.playerLevel ?? player.playerLevel,
+            playerLevel: resolvedLevel,
             pointsScored: det.pointsScored ?? player.pointsScored,
             cultureLevel: det.cultureLevel ?? null,
             originName,
