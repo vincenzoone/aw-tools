@@ -267,4 +267,166 @@
         const cmp = (a.alliance || 'zzz').localeCompare(b.alliance || 'zzz');
         return cmp !== 0 ? cmp : b.scienceLevel - a.scienceLevel;
       }
-      if (sortBy === 'intel')
+      if (sortBy === 'intel') {
+        const ia = a.intel ? 1 : 0;
+        const ib = b.intel ? 1 : 0;
+        return ib !== ia ? ib - ia : b.scienceLevel - a.scienceLevel;
+      }
+      if (sortBy === 'rank') return (a.rank ?? 999999) - (b.rank ?? 999999);
+      if (sortBy === 'points') return (b.pointsScored ?? -1) - (a.pointsScored ?? -1);
+      if (sortBy === 'level') return (b.playerLevel ?? -1) - (a.playerLevel ?? -1);
+      return b.scienceLevel - a.scienceLevel;
+    });
+
+    const sortLabels = {
+      science: 'Science Level',
+      alliance: 'Alleanza',
+      intel: 'Intel',
+      rank: 'Rank',
+      points: 'Punti',
+      level: 'Player Level',
+    };
+
+    const colLabels = {
+      science: 'Science',
+      alliance: 'Science',
+      intel: 'Science',
+      rank: 'Rank',
+      points: 'Punti',
+      level: 'Level',
+    };
+
+    document.getElementById('aw-table-title').textContent = 'Classifica (' + (sortLabels[sortBy] || 'Science Level') + ')';
+    document.getElementById('aw-metric-col').textContent = colLabels[sortBy] || 'Science';
+    document.getElementById('aw-count-label').textContent = filtrati.length + '/' + ultimiRisultati.length + ' player';
+
+    rb.innerHTML = '';
+    filtrati.forEach((item, index) => {
+      const tr = document.createElement('tr');
+      tr.style.borderBottom = '1px solid #2a2a2a';
+
+      const labelNome = item.alliance ? item.nome + ' [' + item.alliance + ']' : item.nome;
+      const badgeHtml = item.intel
+        ? `<button type="button" data-idx="${item._idx}" class="aw-intel-btn" style="background:#00d084; color:#06120c; border:none; border-radius:4px; padding:2px 7px; font-size:0.75rem; font-weight:bold; cursor:pointer;" title="Apri report intel">intel</button>`
+        : `<span style="color:#555; font-size:0.75rem;">-</span>`;
+
+      const metricVal =
+        sortBy === 'rank'
+          ? item.rank ?? '-'
+          : sortBy === 'points'
+          ? item.pointsScored ?? '-'
+          : sortBy === 'level'
+          ? item.playerLevel ?? '-'
+          : item.scienceLevel;
+
+      tr.innerHTML = `
+        <td style="padding:6px; font-weight:bold; color:#ffcc00;">#${index + 1}</td>
+        <td style="padding:6px;">
+          <a href="${escapeHTML(item.url)}" style="color:#e0e0e0; text-decoration:none;" target="_blank">${escapeHTML(labelNome)}</a>
+        </td>
+        <td style="padding:6px; text-align:center;">${badgeHtml}</td>
+        <td style="padding:6px; text-align:right; font-weight:bold; color:#00ff66;">${escapeHTML(metricVal)}</td>
+      `;
+      rb.appendChild(tr);
+    });
+
+    rb.querySelectorAll('.aw-intel-btn').forEach((btn) => {
+      btn.onclick = function () {
+        const idx = parseInt(this.getAttribute('data-idx'), 10);
+        if (ultimiRisultati[idx]) openIntelModal(ultimiRisultati[idx]);
+      };
+    });
+  }
+
+  document.getElementById('aw-ally-filter').onchange = renderTabella;
+  document.getElementById('aw-sort-by').onchange = renderTabella;
+  document.getElementById('aw-search').oninput = renderTabella;
+
+  // --- SCANSIONE API ---
+  document.getElementById('aw-start-btn').onclick = async function () {
+    this.disabled = true;
+    closeModal();
+
+    const pb = document.getElementById('aw-progress-bar');
+    const st = document.getElementById('aw-status-text');
+    const tc = document.getElementById('aw-table-container');
+
+    pb.value = 0;
+    document.getElementById('aw-log-box').innerHTML = '';
+    tc.style.display = 'none';
+
+    try {
+      log('Caricamento lista API...');
+      st.textContent = 'Lettura /api/v1/Player...';
+
+      const raw = await fetchJSON(CONFIG.apiBase);
+      if (!Array.isArray(raw)) throw new Error('Formato API non atteso');
+
+      const tutti = raw
+        .filter((g) => g && g.id != null && g.isActivePlayer !== false)
+        .map((g) => ({
+          id: g.id,
+          nome: g.name || 'Player #' + g.id,
+          url: '/Game/Players/Profile/' + g.id,
+          alliance: g.allianceTag || '',
+          rank: g.rank ?? null,
+          playerLevel: g.playerLevel ?? null,
+          pointsScored: g.pointsScored ?? null,
+        }));
+
+      log('Trovati <strong>' + tutti.length + '</strong> giocatori. Lettura dettagli API...');
+
+      const res = [];
+      for (let i = 0; i < tutti.length; i++) {
+        const itemG = tutti[i];
+        await pausa(CONFIG.delayMs);
+
+        const perc = Math.round(((i + 1) / tutti.length) * 100);
+        pb.value = perc;
+        st.textContent = `API ${i + 1}/${tutti.length} (${perc}%) - ${itemG.nome}`;
+
+        try {
+          const det = await fetchJSON(`${CONFIG.apiBase}/${itemG.id}`);
+          const sci = typeof det.scienceLevel === 'number' ? det.scienceLevel : 0;
+          const ally = det.allianceTag || itemG.alliance || '';
+          const nome = det.name || itemG.nome;
+
+          res.push({
+            id: itemG.id,
+            nome,
+            url: itemG.url,
+            scienceLevel: sci,
+            alliance: ally,
+            rank: det.rank ?? itemG.rank,
+            playerLevel: det.playerLevel ?? itemG.playerLevel,
+            pointsScored: det.pointsScored ?? itemG.pointsScored,
+            cultureLevel: det.cultureLevel ?? null,
+            originName: det.originName || '',
+            planetsCount: Array.isArray(det.planets) ? det.planets.length : 0,
+            intel: det.intelligenceReport || null,
+          });
+
+          const labelNome = ally ? `${nome} [${ally}]` : nome;
+          log(`[${i + 1}/${tutti.length}] ${escapeHTML(labelNome)} &rarr; Science: <strong>${sci}</strong>${det.intelligenceReport ? ' (intel)' : ''}`);
+        } catch (e) {
+          log(`<span style="color:red">Errore ${escapeHTML(itemG.nome)}</span>`);
+        }
+      }
+
+      res.sort((a, b) => b.scienceLevel - a.scienceLevel);
+      ultimiRisultati = res.map((item, idx) => ({ ...item, _idx: idx }));
+
+      popolaFiltroAlleanze(ultimiRisultati);
+      tc.style.display = 'block';
+      renderTabella();
+
+      st.textContent = 'Completato!';
+      log('<strong>--- FINITO ---</strong>');
+    } catch (err) {
+      log('<span style="color:red">Errore: ' + escapeHTML(err.message || 'Sconosciuto') + '</span>');
+      st.textContent = 'Errore.';
+    } finally {
+      this.disabled = false;
+    }
+  };
+})();
