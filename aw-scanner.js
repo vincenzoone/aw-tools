@@ -3,7 +3,8 @@
 
   // --- CONFIGURATION ---
   const CONFIG = {
-    apiBase: 'https://astrowars.games/api/v1/Player',
+    playerApiBase: 'https://astrowars.games/api/v1/Player',
+    solarSystemApi: 'https://astrowars.games/api/v1/SolarSystem',
     delayMs: 350, // Delay between per-player API calls
     panelId: 'aw-science-panel',
     modalId: 'aw-intel-modal',
@@ -15,6 +16,9 @@
 
   // Local state
   let latestResults = [];
+  let solarSystemsList = [];
+  let solarSystemsByName = new Map();
+  let solarSystemsById = new Map();
 
   // --- UTILITIES ---
   function sleep(ms) {
@@ -69,10 +73,58 @@
     return hasRaceData || hasTechData || Boolean(intel.currentResearch) || Boolean(intel.activeArtefact);
   }
 
+  function itemHasIntel(item) {
+    return hasUsableIntel(item.intel);
+  }
+
   async function fetchJSON(url) {
     const response = await fetch(url, { credentials: 'include' });
     if (!response.ok) throw new Error('HTTP ' + response.status);
     return await response.json();
+  }
+
+  function resolveSolarSystem(originName, originId) {
+    if (originId != null && solarSystemsById.has(Number(originId))) {
+      return solarSystemsById.get(Number(originId));
+    }
+    if (originName) {
+      const key = String(originName).trim().toLowerCase();
+      if (solarSystemsByName.has(key)) return solarSystemsByName.get(key);
+    }
+    return null;
+  }
+
+  function getEffectiveBio(item) {
+    const intelBio = item.intel?.biologyLevel;
+    if (typeof intelBio === 'number' && !Number.isNaN(intelBio)) {
+      return intelBio;
+    }
+    return typeof item.scienceLevel === 'number' && !Number.isNaN(item.scienceLevel)
+      ? item.scienceLevel
+      : 0;
+  }
+
+  function getSystemDistance(originSys, targetSys) {
+    if (
+      !originSys ||
+      !targetSys ||
+      typeof originSys.x !== 'number' ||
+      typeof originSys.y !== 'number' ||
+      typeof targetSys.x !== 'number' ||
+      typeof targetSys.y !== 'number'
+    ) {
+      return null;
+    }
+    return Math.hypot(originSys.x - targetSys.x, originSys.y - targetSys.y);
+  }
+
+  function canPlayerSeeSystem(item, targetSys) {
+    if (!targetSys) return true;
+    const bio = getEffectiveBio(item);
+    if (bio >= 25) return true;
+    const dist = getSystemDistance(item.originSystem, targetSys);
+    if (dist === null) return false;
+    return dist <= bio;
   }
 
   function log(message) {
@@ -139,7 +191,14 @@
             <option value="level">Sort: Player Level</option>
           </select>
 
-          <input id="aw-search" type="text" placeholder="Search name..." style="flex:1; min-width:120px; background:#1e1e1e; color:#e0e0e0; border:1px solid #444; border-radius:4px; padding:5px 8px; font-size:0.85rem;">
+          <input id="aw-search" type="text" placeholder="Search name / system..." style="flex:1; min-width:130px; background:#1e1e1e; color:#e0e0e0; border:1px solid #444; border-radius:4px; padding:5px 8px; font-size:0.85rem;">
+        </div>
+
+        <div style="display:flex; gap:8px; align-items:center; margin-bottom:10px; background:#181818; padding:7px 9px; border-radius:6px; border:1px solid #2b2b2b;">
+          <label for="aw-system-filter" style="font-size:0.83rem; color:#4da6ff; font-weight:bold; white-space:nowrap;">system to be seen</label>
+          <select id="aw-system-filter" style="flex:1; background:#1e1e1e; color:#e0e0e0; border:1px solid #444; border-radius:4px; padding:5px 8px; font-size:0.85rem;">
+            <option value="__NONE__">no-filter</option>
+          </select>
         </div>
 
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
@@ -247,6 +306,11 @@
       .map(([label, val]) => `<div><b>${label}:</b> ${escapeHTML(formatValue(val))}</div>`)
       .join('');
 
+    const sys = item.originSystem;
+    const originText = sys
+      ? `${sys.fullName || sys.name} (pop ${sys.populationLevel ?? '-'})`
+      : item.originName || '-';
+
     document.getElementById('aw-intel-title').textContent =
       item.name + (item.alliance ? ' [' + item.alliance + ']' : '') + ' — Intel';
 
@@ -270,7 +334,7 @@
         <div><b>Artefact:</b> ${escapeHTML(artLabel)}</div>
         <div><b>Captured by:</b> ${escapeHTML(capBy)}</div>
         <div style="margin-top:6px; border-top:1px solid #222; padding-top:6px; color:#9da7b3;">
-          <b>Origin:</b> ${escapeHTML(item.originName || '-')} |
+          <b>Origin:</b> ${escapeHTML(originText)} |
           <b>Planets:</b> ${item.planetsCount ?? 0} |
           <b>Culture:</b> ${item.cultureLevel ?? '-'}
         </div>
@@ -309,22 +373,51 @@
     }
   }
 
+  function populateSystemFilter() {
+    const sel = document.getElementById('aw-system-filter');
+    const prev = sel.value;
+
+    sel.innerHTML = `<option value="__NONE__">no-filter</option>`;
+
+    solarSystemsList.forEach((sys) => {
+      const opt = document.createElement('option');
+      opt.value = String(sys.id);
+      opt.textContent = sys.fullName || sys.name || `System #${sys.id}`;
+      sel.appendChild(opt);
+    });
+
+    if ([...sel.options].some((o) => o.value === prev)) {
+      sel.value = prev;
+    } else {
+      sel.value = '__NONE__';
+    }
+  }
+
   function renderTable() {
     const rb = document.getElementById('aw-ranking-body');
     const allyFilter = document.getElementById('aw-ally-filter').value;
     const sortBy = document.getElementById('aw-sort-by').value;
     const search = document.getElementById('aw-search').value.trim().toLowerCase();
+    const systemFilter = document.getElementById('aw-system-filter').value;
+    const targetSys =
+      systemFilter !== '__NONE__' ? solarSystemsById.get(Number(systemFilter)) || null : null;
 
     const filtered = latestResults.filter((item) => {
       if (allyFilter === '__NONE__' && item.alliance) return false;
       if (allyFilter !== '__ALL__' && allyFilter !== '__NONE__' && item.alliance !== allyFilter) return false;
-      if (
-        search &&
-        !item.name.toLowerCase().includes(search) &&
-        !item.alliance.toLowerCase().includes(search)
-      ) {
-        return false;
+      if (search) {
+        const originMatch = (item.originSystem?.fullName || item.originName || '')
+          .toLowerCase()
+          .includes(search);
+        if (
+          !item.name.toLowerCase().includes(search) &&
+          !item.alliance.toLowerCase().includes(search) &&
+          !originMatch
+        ) {
+          return false;
+        }
       }
+      if (targetSys && !canPlayerSeeSystem(item, targetSys)) return false;
       return true;
     });
 
@@ -344,10 +437,6 @@
       return b.scienceLevel - a.scienceLevel;
     });
 
-    function itemHasIntel(item) {
-      return hasUsableIntel(item.intel);
-    }
-
     const sortLabels = {
       science: 'Science Level',
       alliance: 'Alliance',
@@ -366,7 +455,9 @@
       level: 'Level',
     };
 
-    document.getElementById('aw-table-title').textContent = 'Ranking (' + (sortLabels[sortBy] || 'Science Level') + ')';
+    const sysSuffix = targetSys ? ` · sees ${targetSys.name}` : '';
+    document.getElementById('aw-table-title').textContent =
+      'Ranking (' + (sortLabels[sortBy] || 'Science Level') + ')' + sysSuffix;
     document.getElementById('aw-metric-col').textContent = colLabels[sortBy] || 'Science';
     document.getElementById('aw-count-label').textContent = filtered.length + '/' + latestResults.length + ' players';
 
@@ -389,10 +480,14 @@
           ? item.playerLevel ?? '-'
           : item.scienceLevel;
 
+      const dist = targetSys ? getSystemDistance(item.originSystem, targetSys) : null;
+      const distHint =
+        targetSys && dist !== null ? ` <span style="color:#8b949e; font-size:0.75rem;">(${dist.toFixed(1)})</span>` : '';
+
       tr.innerHTML = `
         <td style="padding:6px; font-weight:bold; color:#ffcc00;">#${index + 1}</td>
         <td style="padding:6px;">
-          <a href="${escapeHTML(item.url)}" style="color:#e0e0e0; text-decoration:none;" target="_blank">${escapeHTML(nameLabel)}</a>
+          <a href="${escapeHTML(item.url)}" style="color:#e0e0e0; text-decoration:none;" target="_blank">${escapeHTML(nameLabel)}</a>${distHint}
         </td>
         <td style="padding:6px; text-align:center;">${badgeHtml}</td>
         <td style="padding:6px; text-align:right; font-weight:bold; color:#00ff66;">${escapeHTML(metricVal)}</td>
@@ -411,6 +506,7 @@
   document.getElementById('aw-ally-filter').onchange = renderTable;
   document.getElementById('aw-sort-by').onchange = renderTable;
   document.getElementById('aw-search').oninput = renderTable;
+  document.getElementById('aw-system-filter').onchange = renderTable;
 
   // --- API SCAN ---
   document.getElementById('aw-start-btn').onclick = async function () {
@@ -426,13 +522,32 @@
     tc.style.display = 'none';
 
     try {
-      log('Loading API player list...');
-      st.textContent = 'Reading /api/v1/Player...';
+      log('Loading solar systems & player list...');
+      st.textContent = 'Reading /api/v1/SolarSystem & /api/v1/Player...';
 
-      const raw = await fetchJSON(CONFIG.apiBase);
-      if (!Array.isArray(raw)) throw new Error('Unexpected API format');
+      const [systemsRaw, playersRaw] = await Promise.all([
+        fetchJSON(CONFIG.solarSystemApi).catch(() => []),
+        fetchJSON(CONFIG.playerApiBase),
+      ]);
 
-      const allPlayers = raw
+      solarSystemsById = new Map();
+      solarSystemsByName = new Map();
+      solarSystemsList = [];
+
+      if (Array.isArray(systemsRaw)) {
+        systemsRaw.forEach((sys) => {
+          if (!sys) return;
+          solarSystemsList.push(sys);
+          if (sys.id != null) solarSystemsById.set(Number(sys.id), sys);
+          if (sys.name) solarSystemsByName.set(String(sys.name).trim().toLowerCase(), sys);
+        });
+        solarSystemsList.sort((a, b) => (a.id ?? 0) - (b.id ?? 0));
+        log('Indexed <strong>' + solarSystemsById.size + '</strong> solar systems.');
+      }
+
+      if (!Array.isArray(playersRaw)) throw new Error('Unexpected API format');
+
+      const allPlayers = playersRaw
         .filter((g) => g && g.id != null && g.isActivePlayer !== false)
         .map((g) => ({
           id: g.id,
@@ -456,11 +571,13 @@
         st.textContent = `API ${i + 1}/${allPlayers.length} (${pct}%) - ${player.name}`;
 
         try {
-          const det = await fetchJSON(`${CONFIG.apiBase}/${player.id}`);
+          const det = await fetchJSON(`${CONFIG.playerApiBase}/${player.id}`);
           const sci = typeof det.scienceLevel === 'number' ? det.scienceLevel : 0;
           const ally = det.allianceTag || player.alliance || '';
           const name = det.name || player.name;
           const intel = hasUsableIntel(det.intelligenceReport) ? det.intelligenceReport : null;
+          const originName = det.originName || '';
+          const originSystem = resolveSolarSystem(originName, det.originSolarSystemId);
 
           results.push({
             id: player.id,
@@ -472,7 +589,8 @@
             playerLevel: det.playerLevel ?? player.playerLevel,
             pointsScored: det.pointsScored ?? player.pointsScored,
             cultureLevel: det.cultureLevel ?? null,
-            originName: det.originName || '',
+            originName,
+            originSystem,
             planetsCount: Array.isArray(det.planets) ? det.planets.length : 0,
             intel,
           });
@@ -488,6 +606,7 @@
       latestResults = results.map((item, idx) => ({ ...item, _idx: idx }));
 
       populateAllianceFilter(latestResults);
+      populateSystemFilter();
       tc.style.display = 'block';
       renderTable();
 
