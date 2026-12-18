@@ -93,11 +93,38 @@
     return await response.json();
   }
 
+  function inferSystemFromPlanets(planets) {
+    if (!Array.isArray(planets) || planets.length === 0) return null;
+
+    let bestSys = null;
+    let bestPop = -Infinity;
+
+    for (const pl of planets) {
+      const pName = pl?.name;
+      if (typeof pName !== 'string' || !pName.includes('#')) continue;
+      const sysName = pName.split('#')[0].trim().toLowerCase();
+      if (!sysName) continue;
+      const sys = solarSystemsByName.get(sysName);
+      if (!sys) continue;
+
+      const pop = typeof pl.populationLevel === 'number' && !Number.isNaN(pl.populationLevel)
+        ? pl.populationLevel
+        : -Infinity;
+
+      if (pop > bestPop) {
+        bestPop = pop;
+        bestSys = sys;
+      }
+    }
+
+    return bestSys;
+  }
+
   function resolveSolarSystem(originName, origin, originId, planets) {
     if (origin && typeof origin === 'object') {
       const key = coordKey(Number(origin.x), Number(origin.y));
       if (key && solarSystemsByCoord.has(key)) {
-        return solarSystemsByCoord.get(key);
+        return { system: solarSystemsByCoord.get(key), estimated: false };
       }
     }
 
@@ -106,23 +133,27 @@
 
       const idMatch = raw.match(/\[(\d+)\]/);
       if (idMatch && solarSystemsById.has(Number(idMatch[1]))) {
-        return solarSystemsById.get(Number(idMatch[1]));
+        return { system: solarSystemsById.get(Number(idMatch[1])), estimated: false };
       }
 
-      if (solarSystemsByFullName.has(raw)) return solarSystemsByFullName.get(raw);
-      if (solarSystemsByName.has(raw)) return solarSystemsByName.get(raw);
+      if (solarSystemsByFullName.has(raw)) {
+        return { system: solarSystemsByFullName.get(raw), estimated: false };
+      }
+      if (solarSystemsByName.has(raw)) {
+        return { system: solarSystemsByName.get(raw), estimated: false };
+      }
 
       const coordMatch = raw.match(/\((-?\d+)\s*\/\s*(-?\d+)\)/);
       if (coordMatch) {
         const key = coordKey(Number(coordMatch[1]), Number(coordMatch[2]));
         if (key && solarSystemsByCoord.has(key)) {
-          return solarSystemsByCoord.get(key);
+          return { system: solarSystemsByCoord.get(key), estimated: false };
         }
       }
 
       const nameOnly = raw.replace(/\s*\[[^\]]*\]/g, '').replace(/\s*\([^)]*\)/g, '').trim();
       if (nameOnly && solarSystemsByName.has(nameOnly)) {
-        return solarSystemsByName.get(nameOnly);
+        return { system: solarSystemsByName.get(nameOnly), estimated: false };
       }
     }
 
@@ -138,11 +169,16 @@
 
     for (const cand of candidates) {
       if (cand != null && solarSystemsById.has(Number(cand))) {
-        return solarSystemsById.get(Number(cand));
+        return { system: solarSystemsById.get(Number(cand)), estimated: false };
       }
     }
 
-    return null;
+    const planetSystem = inferSystemFromPlanets(planets);
+    if (planetSystem) {
+      return { system: planetSystem, estimated: true };
+    }
+
+    return { system: null, estimated: false };
   }
 
   function getOriginCoords(item) {
@@ -407,8 +443,9 @@
 
     const sys = item.originSystem;
     const coords = getOriginCoords(item);
+    const estTag = item.originEstimated ? ' (estimated from top pop planet)' : '';
     const originText = sys
-      ? `${sys.fullName || sys.name} (pop ${sys.populationLevel ?? '-'})`
+      ? `${sys.fullName || sys.name} (pop ${sys.populationLevel ?? '-'})${estTag}`
       : item.originName || (coords ? `(${coords.x}/${coords.y})` : '-');
 
     document.getElementById('aw-intel-title').textContent =
@@ -583,11 +620,12 @@
       const dist = targetSys ? getSystemDistance(item, targetSys) : null;
       const bio = getEffectiveBio(item);
       const bioTag = item.intel ? `bio:${bio}` : `sci:${bio}`;
+      const estMark = item.originEstimated ? ' ~' : '';
       const distHint = targetSys
         ? bio >= 25
-          ? ` <span style="color:#8b949e; font-size:0.75rem;">(${bioTag}≥25)</span>`
+          ? ` <span style="color:#8b949e; font-size:0.75rem;">(${bioTag}≥25${estMark})</span>`
           : dist !== null
-          ? ` <span style="color:#8b949e; font-size:0.75rem;">(d:${dist.toFixed(1)}/${bioTag})</span>`
+          ? ` <span style="color:#8b949e; font-size:0.75rem;">(d:${dist.toFixed(1)}/${bioTag}${estMark})</span>`
           : ` <span style="color:#8b949e; font-size:0.75rem;">(no-orig)</span>`
         : '';
 
@@ -677,6 +715,7 @@
       log('Found <strong>' + allPlayers.length + '</strong> players. Reading API details...');
 
       const results = [];
+      let estimatedOrigins = 0;
 
       for (let i = 0; i < allPlayers.length; i++) {
         const player = allPlayers[i];
@@ -699,7 +738,11 @@
               ? { x: origin.x, y: origin.y }
               : null;
           const originId = det.originSolarSystemId ?? det.originSystemId ?? null;
-          const originSystem = resolveSolarSystem(originName, origin, originId, det.planets);
+          const resolvedOrigin = resolveSolarSystem(originName, origin, originId, det.planets);
+          const originSystem = resolvedOrigin.system;
+          const originEstimated = resolvedOrigin.estimated;
+
+          if (originEstimated) estimatedOrigins++;
 
           if (!originSystem && !originCoords) {
             unresolvedDebugList.push({
@@ -730,15 +773,20 @@
             originName,
             originCoords,
             originSystem,
+            originEstimated,
             planetsCount: Array.isArray(det.planets) ? det.planets.length : 0,
             intel,
           });
 
           const nameLabel = ally ? `${name} [${ally}]` : name;
-          log(`[${i + 1}/${allPlayers.length}] ${escapeHTML(nameLabel)} &rarr; Science: <strong>${sci}</strong>${intel ? ' (intel)' : ''}`);
+          log(`[${i + 1}/${allPlayers.length}] ${escapeHTML(nameLabel)} &rarr; Science: <strong>${sci}</strong>${intel ? ' (intel)' : ''}${originEstimated ? ' (~origin)' : ''}`);
         } catch (e) {
           log(`<span style="color:red">Error ${escapeHTML(player.name)}</span>`);
         }
+      }
+
+      if (estimatedOrigins > 0) {
+        log(`<span style="color:#66d9ff">Info: ${estimatedOrigins} origins estimated from top pop planet.</span>`);
       }
 
       if (unresolvedDebugList.length > 0) {
